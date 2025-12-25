@@ -1216,9 +1216,81 @@ PUT /api/messages/{username}/read - Mark conversation as read
 
 ## 9. Database Design
 
-### 9.1 Entity Relationship Diagram (ERD)
+### 9.1 Inheritance Hierarchy
+
+#### Base Classes Inheritance Structure
 
 ```
+BaseEntity (Abstract Base)
+    ├── Id (Guid)
+    ├── DomainEvents (List<IDomainEvent>)
+    └── Methods: AddDomainEvent(), RemoveDomainEvent(), ClearDomainEvents()
+
+AuditableEntity : BaseEntity
+    ├── CreatedAt (DateTime)
+    ├── CreatedBy (string)
+    ├── LastModifiedAt (DateTime?)
+    └── LastModifiedBy (string?)
+
+ISoftDelete (Interface)
+    ├── IsDeleted (bool)
+    ├── DeletedAt (DateTime?)
+    └── DeletedBy (string?)
+```
+
+#### Entity Inheritance Breakdown
+
+**Entities Inheriting from AuditableEntity:**
+
+- ✅ **User** - Tracks who created/modified user records
+- ✅ **Tweet** - Tracks tweet creation and updates
+- ✅ **Notification** - Tracks notification creation
+- ✅ **DirectMessage** - Tracks message creation
+
+**Entities Inheriting from BaseEntity (Simple tracking):**
+
+- ✅ **Like** - Only needs Id and basic tracking
+- ✅ **Retweet** - Only needs Id and basic tracking
+- ✅ **Follow** - Only needs Id and basic tracking
+- ✅ **Hashtag** - Only needs Id and basic tracking
+- ✅ **Media** - Only needs Id and basic tracking
+
+**Entities Implementing ISoftDelete:**
+
+- ✅ **User** - Users can be soft-deleted (deactivated)
+- ✅ **Tweet** - Tweets can be soft-deleted (hidden, not removed)
+
+### 9.2 Entity Relationship Diagram (ERD)
+
+```
+┌─────────────────────────────────────────────────────┐
+│                    BaseEntity                       │
+│  (Abstract - All entities inherit from this)        │
+├─────────────────────────────────────────────────────┤
+│ + Id: Guid (PK)                                     │
+│ + DomainEvents: List<IDomainEvent>                  │
+└─────────────────────────────────────────────────────┘
+                         ▲
+                         │ inherits
+                         │
+┌─────────────────────────────────────────────────────┐
+│              AuditableEntity : BaseEntity           │
+│  (Adds audit fields for creation/modification)      │
+├─────────────────────────────────────────────────────┤
+│ + CreatedAt: DateTime                               │
+│ + CreatedBy: string                                 │
+│ + LastModifiedAt: DateTime?                         │
+│ + LastModifiedBy: string?                           │
+└─────────────────────────────────────────────────────┘
+                         ▲
+                         │ inherits
+            ┌────────────┼────────────┐
+            │            │            │
+     ┌──────▼─────┐ ┌───▼────┐ ┌────▼──────┐
+     │   User     │ │ Tweet  │ │Notification│
+     └────────────┘ └────────┘ └───────────┘
+
+
 ┌─────────────────┐       ┌─────────────────┐
 │     Users       │       │     Tweets      │
 ├─────────────────┤       ├─────────────────┤
@@ -1228,9 +1300,10 @@ PUT /api/messages/{username}/read - Mark conversation as read
 │ DisplayName     │   │   │ ParentTweetId   │──┼─(self-ref)
 │ Bio             │   │   │ QuotedTweetId   │──┘
 │ ProfileImageUrl │   │   │ TweetType       │
-│ ...             │   │   │ LikesCount      │
-└─────────────────┘   │   │ ...             │
-        │             │   └─────────────────┘
+│ IsDeleted       │   │   │ LikesCount      │
+│ CreatedAt       │   │   │ IsDeleted       │
+│ CreatedBy       │   │   │ CreatedAt       │
+└─────────────────┘   │   └─────────────────┘
         │             │           │
         │             └───────────┤
         │                         │
@@ -1274,6 +1347,240 @@ PUT /api/messages/{username}/read - Mark conversation as read
 │ Url             │
 │ Type            │
 └─────────────────┘
+```
+
+### 9.3 Detailed Relationship Explanations
+
+#### 1. User Entity Relationships
+
+**User ←→ Tweet** (One-to-Many)
+
+- One User can create many Tweets
+- Each Tweet belongs to one User
+- Relationship: `User.Tweets` ←→ `Tweet.User`
+- Foreign Key: `Tweet.UserId` references `User.Id`
+- Cascade Delete: When User is deleted, their tweets should be soft-deleted
+
+**User ←→ Follow** (Self-Referencing Many-to-Many)
+
+- A User can follow many Users (Following)
+- A User can be followed by many Users (Followers)
+- Relationship: `User.Following` and `User.Followers`
+- Foreign Keys:
+  - `Follow.FollowerId` (the one who follows)
+  - `Follow.FollowingId` (the one being followed)
+- Both reference `User.Id`
+- Cascade Delete: DELETE when user is deleted
+
+**User ←→ Like** (One-to-Many)
+
+- One User can like many Tweets
+- Relationship: `User.Likes` ←→ `Like.User`
+- Foreign Key: `Like.UserId` references `User.Id`
+- Cascade Delete: DELETE when user is deleted
+
+**User ←→ Retweet** (One-to-Many)
+
+- One User can retweet many Tweets
+- Relationship: `User.Retweets` ←→ `Retweet.User`
+- Foreign Key: `Retweet.UserId` references `User.Id`
+- Cascade Delete: DELETE when user is deleted
+
+**User ←→ Notification** (Two relationships)
+
+- As Recipient: `User.Notifications` ←→ `Notification.User`
+- As Actor: `User.TriggeredNotifications` ←→ `Notification.Actor`
+- Foreign Keys:
+  - `Notification.UserId` (recipient)
+  - `Notification.ActorId` (who triggered it)
+- Cascade Delete: DELETE notifications when user is deleted
+
+**User ←→ DirectMessage** (Two relationships)
+
+- As Sender: `User.SentMessages` ←→ `DirectMessage.Sender`
+- As Receiver: `User.ReceivedMessages` ←→ `DirectMessage.Receiver`
+- Foreign Keys:
+  - `DirectMessage.SenderId`
+  - `DirectMessage.ReceiverId`
+- Cascade Delete: DELETE messages when user is deleted
+
+#### 2. Tweet Entity Relationships
+
+**Tweet ←→ User** (Many-to-One)
+
+- Already explained above
+
+**Tweet ←→ Tweet** (Self-Referencing)
+
+- **For Replies**: `Tweet.ParentTweet` ←→ `Tweet.Replies`
+  - `Tweet.ParentTweetId` references parent `Tweet.Id`
+  - One tweet can have many replies
+  - A reply references one parent tweet
+  
+- **For Quote Tweets**: `Tweet.QuotedTweet` ←→ `Tweet.Quotes`
+  - `Tweet.QuotedTweetId` references quoted `Tweet.Id`
+  - One tweet can be quoted many times
+  - A quote tweet references one original tweet
+- Cascade Delete: NO CASCADE (preserve replies/quotes even if parent is deleted)
+
+**Tweet ←→ Like** (One-to-Many)
+
+- One Tweet can have many Likes
+- Relationship: `Tweet.Likes` ←→ `Like.Tweet`
+- Foreign Key: `Like.TweetId` references `Tweet.Id`
+- Cascade Delete: DELETE when tweet is deleted
+
+**Tweet ←→ Retweet** (One-to-Many)
+
+- One Tweet can have many Retweets
+- Relationship: `Tweet.Retweets` ←→ `Retweet.Tweet`
+- Foreign Key: `Retweet.TweetId` references `Tweet.Id`
+- Cascade Delete: DELETE when tweet is deleted
+
+**Tweet ←→ Hashtag** (Many-to-Many)
+
+- One Tweet can have many Hashtags
+- One Hashtag can be in many Tweets
+- Join Table: `TweetHashtags`
+- Foreign Keys:
+  - `TweetHashtags.TweetId` references `Tweet.Id`
+  - `TweetHashtags.HashtagId` references `Hashtag.Id`
+- Cascade Delete: DELETE join record when tweet or hashtag is deleted
+
+**Tweet ←→ Media** (One-to-Many)
+
+- One Tweet can have many Media items (up to 4 images or 1 video)
+- Relationship: `Tweet.Media` ←→ `Media.Tweet`
+- Foreign Key: `Media.TweetId` references `Tweet.Id`
+- Cascade Delete: DELETE media when tweet is deleted
+
+**Tweet ←→ Notification** (One-to-Many)
+
+- One Tweet can trigger many Notifications
+- Relationship: `Tweet.Notifications` ←→ `Notification.Tweet`
+- Foreign Key: `Notification.TweetId` references `Tweet.Id` (nullable)
+- Cascade Delete: DELETE notifications when tweet is deleted
+
+#### 3. Junction/Join Tables
+
+**Follow** (User ←→ User)
+
+- Junction table for User following relationship
+- Composite unique index on (FollowerId, FollowingId)
+- Prevents duplicate follows
+
+**Like** (User ←→ Tweet)
+
+- Junction table with timestamp
+- Composite unique index on (UserId, TweetId)
+- Prevents duplicate likes
+
+**Retweet** (User ←→ Tweet)
+
+- Junction table with timestamp
+- Composite unique index on (UserId, TweetId)
+- Prevents duplicate retweets
+
+**TweetHashtags** (Tweet ←→ Hashtag)
+
+- Pure junction table for many-to-many
+- Composite unique index on (TweetId, HashtagId)
+
+### 9.4 Cardinality Summary
+
+| Relationship | Type | Cardinality | Navigation |
+|--------------|------|-------------|------------|
+| User → Tweet | One-to-Many | 1:N | User.Tweets |
+| Tweet → User | Many-to-One | N:1 | Tweet.User |
+| User → User (Follow) | Many-to-Many | N:M | User.Following, User.Followers |
+| Tweet → Tweet (Reply) | Self-Reference | 1:N | Tweet.Replies, Tweet.ParentTweet |
+| Tweet → Tweet (Quote) | Self-Reference | 1:N | Tweet.Quotes, Tweet.QuotedTweet |
+| User → Like | One-to-Many | 1:N | User.Likes |
+| Tweet → Like | One-to-Many | 1:N | Tweet.Likes |
+| User → Retweet | One-to-Many | 1:N | User.Retweets |
+| Tweet → Retweet | One-to-Many | 1:N | Tweet.Retweets |
+| Tweet → Hashtag | Many-to-Many | N:M | Tweet.Hashtags, Hashtag.Tweets |
+| Tweet → Media | One-to-Many | 1:N | Tweet.Media |
+| User → Notification (Recipient) | One-to-Many | 1:N | User.Notifications |
+| User → Notification (Actor) | One-to-Many | 1:N | User.TriggeredNotifications |
+| Tweet → Notification | One-to-Many | 1:N | Tweet.Notifications |
+| User → DirectMessage (Sender) | One-to-Many | 1:N | User.SentMessages |
+| User → DirectMessage (Receiver) | One-to-Many | 1:N | User.ReceivedMessages |
+
+### 9.5 Cascade Delete Rules
+
+#### DELETE CASCADE (Delete related records)
+
+- User deleted → Delete Follow records (both as follower and following)
+- User deleted → Delete Like records
+- User deleted → Delete Retweet records
+- User deleted → Delete Notifications (as recipient and actor)
+- User deleted → Delete DirectMessages (sent and received)
+- Tweet deleted → Delete Like records
+- Tweet deleted → Delete Retweet records
+- Tweet deleted → Delete Media files
+- Tweet deleted → Delete TweetHashtag join records
+- Tweet deleted → Delete Notifications related to it
+
+#### NO CASCADE (Keep records, set FK to null or restrict)
+
+- User deleted → Tweets are SOFT-DELETED (IsDeleted = true)
+- Tweet deleted (parent) → Replies remain (ParentTweetId = null or keep as reference)
+- Tweet deleted (original) → Quote tweets remain (QuotedTweetId = null or keep as reference)
+
+### 9.6 Database Constraints
+
+#### Unique Constraints
+
+```sql
+-- Prevent duplicate usernames
+ALTER TABLE Users ADD CONSTRAINT UQ_Users_Username UNIQUE (Username);
+
+-- Prevent duplicate emails
+ALTER TABLE Users ADD CONSTRAINT UQ_Users_Email UNIQUE (Email);
+
+-- Prevent duplicate follows
+ALTER TABLE Follows ADD CONSTRAINT UQ_Follows_Follower_Following 
+    UNIQUE (FollowerId, FollowingId);
+
+-- Prevent duplicate likes
+ALTER TABLE Likes ADD CONSTRAINT UQ_Likes_User_Tweet 
+    UNIQUE (UserId, TweetId);
+
+-- Prevent duplicate retweets
+ALTER TABLE Retweets ADD CONSTRAINT UQ_Retweets_User_Tweet 
+    UNIQUE (UserId, TweetId);
+
+-- Prevent duplicate hashtags
+ALTER TABLE Hashtags ADD CONSTRAINT UQ_Hashtags_Tag UNIQUE (Tag);
+
+-- Prevent duplicate tweet-hashtag associations
+ALTER TABLE TweetHashtags ADD CONSTRAINT UQ_TweetHashtags_Tweet_Hashtag 
+    UNIQUE (TweetId, HashtagId);
+```
+
+#### Check Constraints
+
+```sql
+-- Ensure tweet content length
+ALTER TABLE Tweets ADD CONSTRAINT CK_Tweets_Content_Length 
+    CHECK (LEN(Content) <= 280);
+
+-- Ensure username length
+ALTER TABLE Users ADD CONSTRAINT CK_Users_Username_Length 
+    CHECK (LEN(Username) BETWEEN 4 AND 15);
+
+-- Ensure user cannot follow themselves
+ALTER TABLE Follows ADD CONSTRAINT CK_Follows_No_Self_Follow 
+    CHECK (FollowerId <> FollowingId);
+
+-- Ensure counters are non-negative
+ALTER TABLE Users ADD CONSTRAINT CK_Users_FollowersCount_NonNegative 
+    CHECK (FollowersCount >= 0);
+ALTER TABLE Users ADD CONSTRAINT CK_Users_FollowingCount_NonNegative 
+    CHECK (FollowingCount >= 0);
+ALTER TABLE Tweets ADD CONSTRAINT CK_Tweets_LikesCount_NonNegative 
+    CHECK (LikesCount >= 0);
 ```
 
 ### 9.2 Database Migrations
